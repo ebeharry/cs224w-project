@@ -32,21 +32,21 @@ def summarize(per_seed):
             for m in per_seed[0]}
 
 
-def save_result(model, budget, summary, num_seeds):
-    """Insert or replace one row of results.csv and regenerate results.md."""
+def save_result(model, budget, summary, num_seeds, path=RESULTS_CSV):
+    """Insert or replace one row of the results csv and regenerate its .md table."""
     row = {"model": model, "budget": budget, "seeds": num_seeds}
     for m in METRICS + ["avg_cost"]:
         row[f"{m}_mean"], row[f"{m}_std"] = summary[m]
 
-    df = pd.read_csv(RESULTS_CSV) if os.path.exists(RESULTS_CSV) else pd.DataFrame()
+    df = pd.read_csv(path) if os.path.exists(path) else pd.DataFrame()
     if len(df):
         df = df[~((df.model == model) & (df.budget == budget))]
     df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
-    df.to_csv(RESULTS_CSV, index=False)
-    write_markdown(df)
+    df.to_csv(path, index=False)
+    write_markdown(df, path[:-4] + ".md")
 
 
-def write_markdown(df):
+def write_markdown(df, path=RESULTS_MD):
     pm = lambda r, m: f"{100 * r[f'{m}_mean']:.2f} ± {100 * r[f'{m}_std']:.2f}"
     lines = ["| Model | Budget | Seeds | Accuracy | Balanced acc. | Bot F1 | Macro F1 | Avg. cost |",
              "|---|---|---|---|---|---|---|---|"]
@@ -54,5 +54,5 @@ def write_markdown(df):
         lines.append(f"| {r.model} | {r.budget} | {r.seeds} | {pm(r, 'accuracy')} | "
                      f"{pm(r, 'balanced_accuracy')} | {pm(r, 'f1')} | {pm(r, 'macro_f1')} | "
                      f"{r.avg_cost_mean:.1f} |")
-    with open(RESULTS_MD, "w") as f:
+    with open(path, "w") as f:
         f.write("\n".join(lines) + "\n")

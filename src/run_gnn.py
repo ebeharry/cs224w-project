@@ -9,7 +9,7 @@ import torch.nn.functional as F
 
 from budget import BUDGETS, budget_name, fetch_cost, make_loader
 from data import SCALINGS, load_mgtab, scale_features
-from evaluate import METRICS, evaluate, save_result, summarize
+from evaluate import METRICS, RESULTS_CSV, evaluate, save_result, summarize
 from models import RelGNN
 from splits import SEEDS, get_split
 
@@ -108,6 +108,7 @@ def main():
     parser.add_argument("--seeds", type=int, nargs="+", default=SEEDS)
     parser.add_argument("--budget", type=int, nargs=2, metavar=("K", "F"))
     parser.add_argument("--scaling", choices=SCALINGS, default="none")
+    parser.add_argument("--out", default=RESULTS_CSV)
     add_hparam_args(parser)
     args = parser.parse_args()
     budgets = [tuple(args.budget)] if args.budget else BUDGETS
@@ -124,7 +125,7 @@ def main():
         print(f"  mean: " + "  ".join(f"{m}={summary[m][0]:.4f}±{summary[m][1]:.4f}"
                                       for m in METRICS + ["avg_cost"])
               + f"   ({time.time() - start:.0f}s)", flush=True)
-        save_result(model_name, name, summary, len(args.seeds))
+        save_result(model_name, name, summary, len(args.seeds), args.out)
 
 
 if __name__ == "__main__":

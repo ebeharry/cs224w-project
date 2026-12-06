@@ -6,7 +6,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from data import load_mgtab, scale_features
-from evaluate import METRICS, evaluate, save_result, summarize
+from evaluate import METRICS, RESULTS_CSV, evaluate, save_result, summarize
 from models import MLP
 from run_gnn import (BATCH_SIZE, LR, MAX_EPOCHS, PATIENCE, WEIGHT_DECAY, add_hparam_args,
                      hparams)
@@ -67,6 +67,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--scaling", choices=list(MODEL_NAMES), default="standard")
     parser.add_argument("--seeds", type=int, nargs="+", default=SEEDS)
+    parser.add_argument("--out", default=RESULTS_CSV)
     add_hparam_args(parser)
     args = parser.parse_args()
 
@@ -78,7 +79,8 @@ def main():
     summary["avg_cost"] = (0.0, 0.0)
     print("\nmean ± std: " + "  ".join(
         f"{m}={summary[m][0]:.4f}±{summary[m][1]:.4f}" for m in METRICS))
-    save_result(MODEL_NAMES[args.scaling], "k=0 (no graph)", summary, len(args.seeds))
+    save_result(MODEL_NAMES[args.scaling], "k=0 (no graph)", summary, len(args.seeds),
+                args.out)
 
 
 if __name__ == "__main__":
