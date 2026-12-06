@@ -22,6 +22,19 @@ MODEL_NAMES = {"none": "RelGNN", "standard": "RelGNN (scaled)",
                "text-minmax": "RelGNN (text minmax)"}
 
 
+def add_hparam_args(parser):
+    parser.add_argument("--lr", type=float, default=LR)
+    parser.add_argument("--weight-decay", type=float, default=WEIGHT_DECAY)
+    parser.add_argument("--hidden", type=int, default=128)
+    parser.add_argument("--dropout", type=float, default=0.3)
+    parser.add_argument("--layers", type=int, default=2)
+
+
+def hparams(args):
+    return {"lr": args.lr, "weight_decay": args.weight_decay, "hidden": args.hidden,
+            "dropout": args.dropout, "num_layers": args.layers}
+
+
 def train_epoch(model, loader, optimizer):
     model.train()
     for batch in loader:
@@ -46,7 +59,8 @@ def predict(model, loader, record_cost=False):
     return torch.cat(labels).numpy(), torch.cat(preds).numpy(), costs
 
 
-def run_one(data, k, f, seed, scaling="none"):
+def run_one(data, k, f, seed, scaling="none", lr=LR, weight_decay=WEIGHT_DECAY,
+            hidden=128, dropout=0.3, num_layers=2):
     """Train on one split with early stopping on val F1, then test node by node."""
     torch.manual_seed(seed)
     train_idx, val_idx, test_idx = get_split(data.num_nodes, seed)
@@ -56,8 +70,8 @@ def run_one(data, k, f, seed, scaling="none"):
     train_loader = make_loader(data, train_idx, k, f, BATCH_SIZE, shuffle=True)
     val_loader = make_loader(data, val_idx, k, f, BATCH_SIZE)
 
-    model = RelGNN()
-    optimizer = torch.optim.Adam(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    model = RelGNN(hidden=hidden, dropout=dropout, num_layers=num_layers)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 
     best_f1, best_state, bad_epochs = -1.0, None, 0
     for epoch in range(1, MAX_EPOCHS + 1):
@@ -87,6 +101,7 @@ def main():
     parser.add_argument("--seeds", type=int, nargs="+", default=SEEDS)
     parser.add_argument("--budget", type=int, nargs=2, metavar=("K", "F"))
     parser.add_argument("--scaling", choices=SCALINGS, default="none")
+    add_hparam_args(parser)
     args = parser.parse_args()
     budgets = [tuple(args.budget)] if args.budget else BUDGETS
     model_name = MODEL_NAMES[args.scaling]
@@ -96,7 +111,8 @@ def main():
         name = budget_name(k, f)
         print(f"\n=== {model_name}, budget {name} ===", flush=True)
         start = time.time()
-        per_seed = [run_one(data, k, f, seed, args.scaling) for seed in args.seeds]
+        per_seed = [run_one(data, k, f, seed, args.scaling, **hparams(args))
+                    for seed in args.seeds]
         summary = summarize(per_seed)
         print(f"  mean: " + "  ".join(f"{m}={summary[m][0]:.4f}±{summary[m][1]:.4f}"
                                       for m in METRICS + ["avg_cost"])

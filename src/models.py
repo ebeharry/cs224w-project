@@ -12,16 +12,16 @@ torch_geometric.backend.use_segment_matmul = False
 
 
 class RelGNN(nn.Module):
-    """Profile/text encoders -> 2 x RGCNConv -> linear head."""
+    """Profile/text encoders -> num_layers x RGCNConv -> linear head."""
 
-    def __init__(self, hidden=128, num_relations=NUM_RELATIONS, dropout=0.3):
+    def __init__(self, hidden=128, num_relations=NUM_RELATIONS, dropout=0.3, num_layers=2):
         super().__init__()
         self.register_buffer("profile_cols", torch.tensor(PROFILE_COLS))
         self.register_buffer("text_cols", torch.tensor(TEXT_COLS))
         self.profile_enc = nn.Linear(len(PROFILE_COLS), hidden // 2)
         self.text_enc = nn.Linear(len(TEXT_COLS), hidden // 2)
-        self.conv1 = RGCNConv(hidden, hidden, num_relations, aggr="mean")
-        self.conv2 = RGCNConv(hidden, hidden, num_relations, aggr="mean")
+        self.convs = nn.ModuleList(
+            [RGCNConv(hidden, hidden, num_relations, aggr="mean") for _ in range(num_layers)])
         self.head = nn.Linear(hidden, 2)
         self.dropout = dropout
 
@@ -31,7 +31,7 @@ class RelGNN(nn.Module):
             F.leaky_relu(self.text_enc(x[:, self.text_cols])),
         ], dim=1)
         h = F.dropout(h, self.dropout, self.training)
-        for conv in (self.conv1, self.conv2):
+        for conv in self.convs:
             h = F.relu(conv(h, edge_index, edge_type))
             h = F.dropout(h, self.dropout, self.training)
         return self.head(h)
@@ -40,14 +40,13 @@ class RelGNN(nn.Module):
 class MLP(nn.Module):
     """RelGNN with each RGCNConv replaced by a Linear layer (no graph)."""
 
-    def __init__(self, hidden=128, dropout=0.3):
+    def __init__(self, hidden=128, dropout=0.3, num_layers=2):
         super().__init__()
         self.register_buffer("profile_cols", torch.tensor(PROFILE_COLS))
         self.register_buffer("text_cols", torch.tensor(TEXT_COLS))
         self.profile_enc = nn.Linear(len(PROFILE_COLS), hidden // 2)
         self.text_enc = nn.Linear(len(TEXT_COLS), hidden // 2)
-        self.lin1 = nn.Linear(hidden, hidden)
-        self.lin2 = nn.Linear(hidden, hidden)
+        self.lins = nn.ModuleList([nn.Linear(hidden, hidden) for _ in range(num_layers)])
         self.head = nn.Linear(hidden, 2)
         self.dropout = dropout
 
@@ -57,7 +56,7 @@ class MLP(nn.Module):
             F.leaky_relu(self.text_enc(x[:, self.text_cols])),
         ], dim=1)
         h = F.dropout(h, self.dropout, self.training)
-        for lin in (self.lin1, self.lin2):
+        for lin in self.lins:
             h = F.relu(lin(h))
             h = F.dropout(h, self.dropout, self.training)
         return self.head(h)

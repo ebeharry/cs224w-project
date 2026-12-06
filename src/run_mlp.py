@@ -8,7 +8,8 @@ from torch.utils.data import DataLoader, TensorDataset
 from data import load_mgtab, scale_features
 from evaluate import METRICS, evaluate, save_result, summarize
 from models import MLP
-from run_gnn import BATCH_SIZE, LR, MAX_EPOCHS, PATIENCE, WEIGHT_DECAY
+from run_gnn import (BATCH_SIZE, LR, MAX_EPOCHS, PATIENCE, WEIGHT_DECAY, add_hparam_args,
+                     hparams)
 from splits import SEEDS, get_split
 
 
@@ -18,7 +19,8 @@ def predict(model, x):
     return model(x).argmax(dim=1).numpy()
 
 
-def run_one(x, y, seed, scaling):
+def run_one(x, y, seed, scaling, lr=LR, weight_decay=WEIGHT_DECAY, hidden=128, dropout=0.3,
+            num_layers=2):
     """Train on one split with early stopping on val F1, then evaluate on test."""
     torch.manual_seed(seed)
     train_idx, val_idx, test_idx = get_split(x.size(0), seed)
@@ -26,8 +28,8 @@ def run_one(x, y, seed, scaling):
 
     train_loader = DataLoader(TensorDataset(x[train_idx], y[train_idx]),
                               batch_size=BATCH_SIZE, shuffle=True)
-    model = MLP()
-    optimizer = torch.optim.Adam(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
+    model = MLP(hidden=hidden, dropout=dropout, num_layers=num_layers)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 
     best_f1, best_state, bad_epochs = -1.0, None, 0
     for epoch in range(1, MAX_EPOCHS + 1):
@@ -60,16 +62,19 @@ MODEL_NAMES = {"standard": "MLP", "text-minmax": "MLP (text minmax)"}
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--scaling", choices=list(MODEL_NAMES), default="standard")
+    parser.add_argument("--seeds", type=int, nargs="+", default=SEEDS)
+    add_hparam_args(parser)
     args = parser.parse_args()
 
     data = load_mgtab(add_reverse=False)  # edges are not used
-    per_seed = [run_one(data.x, data.y, seed, args.scaling) for seed in SEEDS]
+    per_seed = [run_one(data.x, data.y, seed, args.scaling, **hparams(args))
+                for seed in args.seeds]
 
     summary = summarize(per_seed)
     summary["avg_cost"] = (0.0, 0.0)
     print("\nmean ± std: " + "  ".join(
         f"{m}={summary[m][0]:.4f}±{summary[m][1]:.4f}" for m in METRICS))
-    save_result(MODEL_NAMES[args.scaling], "k=0 (no graph)", summary, len(SEEDS))
+    save_result(MODEL_NAMES[args.scaling], "k=0 (no graph)", summary, len(args.seeds))
 
 
 if __name__ == "__main__":
