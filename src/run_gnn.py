@@ -60,8 +60,11 @@ def predict(model, loader, record_cost=False):
 
 
 def run_one(data, k, f, seed, scaling="none", lr=LR, weight_decay=WEIGHT_DECAY,
-            hidden=128, dropout=0.3, num_layers=2):
-    """Train on one split with early stopping on val F1, then test node by node."""
+            hidden=128, dropout=0.3, num_layers=2, test=True):
+    """Train on one split with early stopping on val F1, then test node by node.
+
+    Returns test metrics plus val_* metrics; with test=False only the val_* ones.
+    """
     torch.manual_seed(seed)
     train_idx, val_idx, test_idx = get_split(data.num_nodes, seed)
     if scaling != "none":
@@ -85,11 +88,15 @@ def run_one(data, k, f, seed, scaling="none", lr=LR, weight_decay=WEIGHT_DECAY,
             if bad_epochs >= PATIENCE:
                 break
     model.load_state_dict(best_state)
+    if not test:
+        return {f"val_{m}": v for m, v in evaluate(*predict(model, val_loader)[:2]).items()}
 
     test_loader = make_loader(data, test_idx, k, f, batch_size=1)
     y_true, y_pred, costs = predict(model, test_loader, record_cost=True)
     metrics = evaluate(y_true, y_pred)
     metrics["avg_cost"] = float(np.mean(costs))
+    # after the test pass, so test sampling matches earlier runs
+    metrics.update({f"val_{m}": v for m, v in evaluate(*predict(model, val_loader)[:2]).items()})
     print(f"  seed {seed}: stopped at epoch {epoch} (best val F1 {best_f1:.4f})  "
           + "  ".join(f"{m}={metrics[m]:.4f}" for m in METRICS)
           + f"  avg_cost={metrics['avg_cost']:.1f}", flush=True)

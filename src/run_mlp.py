@@ -20,7 +20,7 @@ def predict(model, x):
 
 
 def run_one(x, y, seed, scaling, lr=LR, weight_decay=WEIGHT_DECAY, hidden=128, dropout=0.3,
-            num_layers=2):
+            num_layers=2, test=True):
     """Train on one split with early stopping on val F1, then evaluate on test."""
     torch.manual_seed(seed)
     train_idx, val_idx, test_idx = get_split(x.size(0), seed)
@@ -49,8 +49,12 @@ def run_one(x, y, seed, scaling, lr=LR, weight_decay=WEIGHT_DECAY, hidden=128, d
             if bad_epochs >= PATIENCE:
                 break
     model.load_state_dict(best_state)
+    val = {f"val_{m}": v for m, v in evaluate(y[val_idx].numpy(), predict(model, x[val_idx])).items()}
+    if not test:
+        return val
 
     metrics = evaluate(y[test_idx].numpy(), predict(model, x[test_idx]))
+    metrics.update(val)
     print(f"seed {seed}: stopped at epoch {epoch} (best val F1 {best_f1:.4f})  "
           + "  ".join(f"{m}={metrics[m]:.4f}" for m in METRICS), flush=True)
     return metrics
