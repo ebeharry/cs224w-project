@@ -4,6 +4,7 @@ import copy
 import time
 
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn.functional as F
 
@@ -60,10 +61,11 @@ def predict(model, loader, record_cost=False):
 
 
 def run_one(data, k, f, seed, scaling="none", lr=LR, weight_decay=WEIGHT_DECAY,
-            hidden=128, dropout=0.3, num_layers=2, test=True):
+            hidden=128, dropout=0.3, num_layers=2, test=True, preds=None):
     """Train on one split with early stopping on val F1, then test node by node.
 
     Returns test metrics plus val_* metrics; with test=False only the val_* ones.
+    If preds is a list, the per-node test predictions are appended to it.
     """
     torch.manual_seed(seed)
     train_idx, val_idx, test_idx = get_split(data.num_nodes, seed)
@@ -95,6 +97,9 @@ def run_one(data, k, f, seed, scaling="none", lr=LR, weight_decay=WEIGHT_DECAY,
     y_true, y_pred, costs = predict(model, test_loader, record_cost=True)
     metrics = evaluate(y_true, y_pred)
     metrics["avg_cost"] = float(np.mean(costs))
+    if preds is not None:
+        preds.append(pd.DataFrame({"seed": seed, "node": test_idx.numpy(),
+                                   "y_true": y_true, "y_pred": y_pred}))
     # after the test pass, so test sampling matches earlier runs
     metrics.update({f"val_{m}": v for m, v in evaluate(*predict(model, val_loader)[:2]).items()})
     print(f"  seed {seed}: stopped at epoch {epoch} (best val F1 {best_f1:.4f})  "
@@ -109,23 +114,30 @@ def main():
     parser.add_argument("--budget", type=int, nargs=2, metavar=("K", "F"))
     parser.add_argument("--scaling", choices=SCALINGS, default="none")
     parser.add_argument("--out", default=RESULTS_CSV)
+    parser.add_argument("--save-preds", help="csv for per-node test predictions")
     add_hparam_args(parser)
     args = parser.parse_args()
     budgets = [tuple(args.budget)] if args.budget else BUDGETS
     model_name = MODEL_NAMES[args.scaling]
 
     data = load_mgtab()
+    preds = []
     for k, f in budgets:
         name = budget_name(k, f)
         print(f"\n=== {model_name}, budget {name} ===", flush=True)
         start = time.time()
-        per_seed = [run_one(data, k, f, seed, args.scaling, **hparams(args))
+        n = len(preds)
+        per_seed = [run_one(data, k, f, seed, args.scaling, preds=preds, **hparams(args))
                     for seed in args.seeds]
+        for df in preds[n:]:
+            df.insert(0, "budget", name)
         summary = summarize(per_seed)
         print(f"  mean: " + "  ".join(f"{m}={summary[m][0]:.4f}±{summary[m][1]:.4f}"
                                       for m in METRICS + ["avg_cost"])
               + f"   ({time.time() - start:.0f}s)", flush=True)
         save_result(model_name, name, summary, len(args.seeds), args.out)
+    if args.save_preds:
+        pd.concat(preds).to_csv(args.save_preds, index=False)
 
 
 if __name__ == "__main__":

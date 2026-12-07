@@ -1,6 +1,7 @@
 """MLP on scaled node features only (no graph, so cost = 0), over 5 seeds."""
 import argparse
 
+import pandas as pd
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
@@ -20,7 +21,7 @@ def predict(model, x):
 
 
 def run_one(x, y, seed, scaling, lr=LR, weight_decay=WEIGHT_DECAY, hidden=128, dropout=0.3,
-            num_layers=2, test=True):
+            num_layers=2, test=True, preds=None):
     """Train on one split with early stopping on val F1, then evaluate on test."""
     torch.manual_seed(seed)
     train_idx, val_idx, test_idx = get_split(x.size(0), seed)
@@ -53,7 +54,11 @@ def run_one(x, y, seed, scaling, lr=LR, weight_decay=WEIGHT_DECAY, hidden=128, d
     if not test:
         return val
 
-    metrics = evaluate(y[test_idx].numpy(), predict(model, x[test_idx]))
+    y_pred = predict(model, x[test_idx])
+    metrics = evaluate(y[test_idx].numpy(), y_pred)
+    if preds is not None:
+        preds.append(pd.DataFrame({"seed": seed, "node": test_idx.numpy(),
+                                   "y_true": y[test_idx].numpy(), "y_pred": y_pred}))
     metrics.update(val)
     print(f"seed {seed}: stopped at epoch {epoch} (best val F1 {best_f1:.4f})  "
           + "  ".join(f"{m}={metrics[m]:.4f}" for m in METRICS), flush=True)
@@ -68,11 +73,13 @@ def main():
     parser.add_argument("--scaling", choices=list(MODEL_NAMES), default="standard")
     parser.add_argument("--seeds", type=int, nargs="+", default=SEEDS)
     parser.add_argument("--out", default=RESULTS_CSV)
+    parser.add_argument("--save-preds", help="csv for per-node test predictions")
     add_hparam_args(parser)
     args = parser.parse_args()
 
     data = load_mgtab(add_reverse=False)  # edges are not used
-    per_seed = [run_one(data.x, data.y, seed, args.scaling, **hparams(args))
+    preds = []
+    per_seed = [run_one(data.x, data.y, seed, args.scaling, preds=preds, **hparams(args))
                 for seed in args.seeds]
 
     summary = summarize(per_seed)
@@ -81,6 +88,8 @@ def main():
         f"{m}={summary[m][0]:.4f}±{summary[m][1]:.4f}" for m in METRICS))
     save_result(MODEL_NAMES[args.scaling], "k=0 (no graph)", summary, len(args.seeds),
                 args.out)
+    if args.save_preds:
+        pd.concat(preds).to_csv(args.save_preds, index=False)
 
 
 if __name__ == "__main__":
