@@ -1,8 +1,9 @@
 """How often does each relation connect bots to bots? (no training needed)
 
-For every relation we count edges between labeled accounts in both directions and
-report the share of a bot's neighbors that are bots, the same share for humans,
-and edge homophily (share of edges joining two accounts with the same label).
+For every relation we report the mean degree of bots and humans, the share with no
+edges, and (counting edges in both directions) the share of a bot's neighbors that
+are bots, the same share for humans, and edge homophily (share of edges joining
+two accounts with the same label).
 """
 import pandas as pd
 import torch
@@ -21,9 +22,14 @@ def main():
     for r, name in [(None, "all")] + list(enumerate(RELATIONS)):
         mask = not_loop if r is None else not_loop & (data.edge_type == r)
         s, d = y[src[mask]], y[dst[mask]]
+        deg = torch.bincount(dst[mask], minlength=data.num_nodes).float()
         rows.append({
             "relation": name,
             "edges": int(mask.sum()),
+            "mean_deg_bot": deg[y == 1].mean().item(),
+            "mean_deg_human": deg[y == 0].mean().item(),
+            "bots_no_edges": (deg[y == 1] == 0).float().mean().item(),
+            "humans_no_edges": (deg[y == 0] == 0).float().mean().item(),
             "bot_nbrs_of_bots": (s[d == 1] == 1).float().mean().item(),
             "bot_nbrs_of_humans": (s[d == 0] == 1).float().mean().item(),
             "edge_homophily": (s == d).float().mean().item(),
