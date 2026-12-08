@@ -74,6 +74,55 @@ def main():
     fig.savefig("results/budget_vs_cost.pdf")
     fig.savefig("results/budget_vs_cost.png", dpi=300)
 
+    plot_models(final, gnn, rand)
+
+
+MODELS = {"RelGNN (ours)": ("#4a3aa7", "o"), "BotRGCN": ("#eda100", "s"),
+          "RGT": ("#e87ba4", "^")}
+SHARED = ["k=1, f=10", "k=2, f=10", "k=2, f=all"]
+
+
+def plot_models(final, gnn, rand):
+    """RelGNN vs. the published GNNs at the budgets they share."""
+    base = pd.read_csv("results/gnn_baselines.csv")
+    series = {"RelGNN (ours)": gnn[gnn.budget.isin(SHARED)],
+              "BotRGCN": base[base.model.str.startswith("BotRGCN")],
+              "RGT": base[base.model.str.startswith("RGT")]}
+
+    fig, ax = plt.subplots(figsize=(5.6, 3.6))
+    refs = [reference_line(ax, final[final.model == "MLP"].iloc[0], (0, (1, 2)),
+                           "MLP, no graph (± std band)", band=True),
+            reference_line(ax, final[final.model == "RandomForest"].iloc[0], (0, (4, 3)),
+                           "random forest, no graph")]
+    for (name, rows), shift in zip(series.items(), [1.0, 0.88, 1.13]):
+        color, marker = MODELS[name]
+        rows = rows.sort_values("avg_cost_mean")
+        # small horizontal shifts keep the error bars from overlapping
+        x, y = rows.avg_cost_mean * shift, 100 * rows.balanced_accuracy_mean
+        ax.errorbar(x, y, yerr=100 * rows.balanced_accuracy_std, color=color, lw=1.8,
+                    marker=marker, ms=6, mec="white", mew=1.2, capsize=2.5, elinewidth=1,
+                    zorder=3, label=name)
+        ax.annotate(name, (x.iloc[-1], y.iloc[-1]), xytext=(8, 0), textcoords="offset points",
+                    va="center", fontsize=7.5, color=TEXT)
+    ax.errorbar(rand.avg_cost_mean * 1.3, 100 * rand.balanced_accuracy_mean,
+                yerr=100 * rand.balanced_accuracy_std, ls="none", marker="D", ms=6,
+                mfc="white", mec=TEXT, mew=1.3, ecolor=TEXT, elinewidth=1, capsize=2.5,
+                zorder=4, label="RelGNN trained on random budgets")
+
+    ax.set_xscale("log")
+    ax.set_xlim(5, 5e4)
+    ax.set_ylim(85.5, 92.6)
+    ax.set_xlabel("Average accounts fetched per target (log scale)")
+    ax.set_ylabel("Balanced accuracy (%)")
+    ax.grid(axis="y", color=MUTED, alpha=0.25, lw=0.6)
+    ax.spines[["top", "right"]].set_visible(False)
+    handles, _ = ax.get_legend_handles_labels()
+    ax.legend(handles=handles + refs, loc="upper center", bbox_to_anchor=(0.5, -0.2),
+              fontsize=7.5, frameon=False, labelcolor=TEXT, ncol=3)
+    fig.tight_layout()
+    fig.savefig("results/models_vs_cost.pdf")
+    fig.savefig("results/models_vs_cost.png", dpi=300)
+
 
 if __name__ == "__main__":
     main()
