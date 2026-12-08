@@ -163,7 +163,10 @@ def main():
             print("  hop attention: " + "  ".join(f"{m}={v:.3f}" for m, v in attn.items()))
             row = pd.DataFrame([{"model": model_name, "budget": name, **attn}])
             path = args.out[:-4] + "_attention.csv"
-            row.to_csv(path, mode="a", header=not os.path.exists(path), index=False)
+            # budgets have different numbers of layers, so rewrite with all columns
+            if os.path.exists(path):
+                row = pd.concat([pd.read_csv(path), row], ignore_index=True)
+            row.to_csv(path, index=False)
     if args.save_preds:
         pd.concat(preds).to_csv(args.save_preds, index=False)
 
