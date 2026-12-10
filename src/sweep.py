@@ -23,16 +23,40 @@ RF_GRID = {"n_estimators": [100, 300, 500], "max_depth": [None, 20],
 
 
 def configs(grid):
+    """Yield every combination of a hyperparameter grid.
+
+    Args:
+        grid: Dict mapping each hyperparameter name to its candidate values.
+
+    Yields:
+        One dict per combination, mapping names to values.
+    """
     for values in itertools.product(*grid.values()):
         yield dict(zip(grid, values))
 
 
 def as_key(values):
+    """Normalize a config's values so rows read back from the csv compare equal.
+
+    Args:
+        values: Hyperparameter values (and seed) of one run.
+
+    Returns:
+        Tuple of strings, with missing values as "None".
+    """
     # the csv turns None into NaN and 20 into 20.0, so compare formatted numbers
     return tuple("None" if pd.isna(v) else f"{float(v):g}" for v in values)
 
 
 def plain(v):
+    """Convert a value read from the csv back to a plain Python value for printing.
+
+    Args:
+        v: A scalar from a pandas index.
+
+    Returns:
+        None for NaN, an int for whole floats, otherwise the value itself.
+    """
     if pd.isna(v):
         return None
     v = v.item() if hasattr(v, "item") else v
@@ -40,6 +64,16 @@ def plain(v):
 
 
 def run_rf(data, seed, **params):
+    """Fit a random forest on one split and score it on validation.
+
+    Args:
+        data: MGTAB graph from `load_mgtab` (only x and y are used).
+        seed: Seed for the split and the forest.
+        **params: RandomForestClassifier hyperparameters.
+
+    Returns:
+        Dict of validation metrics, each prefixed with "val_".
+    """
     train_idx, val_idx, _ = get_split(data.num_nodes, seed)
     x, y = data.x.numpy(), data.y.numpy()
     rf = RandomForestClassifier(random_state=seed, n_jobs=-1, **params)
@@ -48,6 +82,7 @@ def run_rf(data, seed, **params):
 
 
 def main():
+    """Run every missing (config, seed) of one model's grid, then print the ranking."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", choices=["relgnn", "mlp", "rf"], required=True)
     parser.add_argument("--budget", type=int, nargs=2, default=[2, 10], metavar=("K", "F"))

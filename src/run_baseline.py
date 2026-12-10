@@ -9,6 +9,7 @@ from splits import SEEDS, get_split
 
 
 def main():
+    """Train and test a random forest on every seed and save the mean and std as one row."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--n-estimators", type=int, default=100)
     parser.add_argument("--max-depth", type=int, default=None)

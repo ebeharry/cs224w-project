@@ -1,63 +1,41 @@
 """
 This file is taken directly from https://github.com/GraphDetec/MGTAB/blob/main/layer.py
+
+It provides the relational graph transformer layer used by models.RGT.
 """
 import torch
-from torch_geometric.nn import MessagePassing
-from torch_geometric.utils import softmax
-import torch.nn.functional as F
 from torch_geometric.nn import TransformerConv
 
 
-class SimpleHGNLayer(MessagePassing):
-    def __init__(self, in_channels, out_channels, num_edge_type, rel_dim, beta=None, final_layer=False):
-        super(SimpleHGNLayer, self).__init__(aggr = "add", node_dim=0)
-        self.W = torch.nn.Linear(in_channels, out_channels, bias=False)
-        self.W_r = torch.nn.Linear(rel_dim, out_channels, bias=False)
-        self.a = torch.nn.Linear(3*out_channels, 1, bias=False)
-        self.W_res = torch.nn.Linear(in_channels, out_channels, bias=False)
-        self.rel_emb = torch.nn.Embedding(num_edge_type, rel_dim)
-        self.beta = beta
-        self.leaky_relu = torch.nn.LeakyReLU(0.2)
-        self.ELU = torch.nn.ELU()
-        self.final = final_layer
-        
-    def init_weight(self):
-        for m in self.modules():
-            if isinstance(m, torch.nn.Linear):
-                torch.nn.init.xavier_uniform_(m.weight.data)
-                    
-    def forward(self, x, edge_index, edge_type, pre_alpha=None):
-        
-        node_emb = self.propagate(x=x, edge_index=edge_index, edge_type=edge_type, pre_alpha=pre_alpha)
-        output = node_emb + self.W_res(x)
-        output = self.ELU(output)
-        if self.final:
-            output = F.normalize(output, dim=1)
-            
-        return output, self.alpha.detach()
-      
-    def message(self, x_i, x_j, edge_type, pre_alpha, index, ptr, size_i):
-        out = self.W(x_j)
-        rel_emb = self.rel_emb(edge_type)
-        alpha = self.leaky_relu(self.a(torch.cat((self.W(x_i), self.W(x_j), self.W_r(rel_emb)), dim=1)))
-        alpha = softmax(alpha, index, ptr, size_i)
-        if pre_alpha is not None and self.beta is not None:
-            self.alpha = alpha*(1-self.beta) + pre_alpha*(self.beta)
-        else:
-            self.alpha = alpha
-        out = out * alpha.view(-1,1)
-        return out
-
-    def update(self, aggr_out):
-        return aggr_out
-
-
 def masked_edge_index(edge_index, edge_mask):
+    """Keep only the edges selected by a boolean mask.
+
+    Args:
+        edge_index: Edges as (source, target) node indices, shape [2, E].
+        edge_mask: Boolean mask over edges, shape [E].
+
+    Returns:
+        The selected edges, shape [2, E'].
+    """
     return edge_index[:, edge_mask]
 
 
 class SemanticAttention(torch.nn.Module):
+    """Combine per-relation node embeddings with learned attention over relations.
+
+    Each head scores every relation by averaging a small MLP's output over all
+    nodes, turns the scores into softmax weights, and takes the weighted sum of the
+    relation embeddings. The heads' results are averaged.
+    """
+
     def __init__(self, in_channel, num_head, hidden_size=128):
+        """Build one scoring MLP per attention head.
+
+        Args:
+            in_channel: Dimension of each relation embedding.
+            num_head: Number of attention heads.
+            hidden_size: Hidden dimension of each scoring MLP.
+        """
         super(SemanticAttention, self).__init__()
 
         self.num_head = num_head
@@ -72,6 +50,14 @@ class SemanticAttention(torch.nn.Module):
             )
 
     def forward(self, z):
+        """Attend over relations.
+
+        Args:
+            z: Per-relation embeddings, shape [N, num_relations, in_channel].
+
+        Returns:
+            Combined embeddings, shape [N, in_channel].
+        """
         w = self.att_layers[0](z).mean(0)
         beta = torch.softmax(w, dim=0)
 
@@ -90,14 +76,32 @@ class SemanticAttention(torch.nn.Module):
 
 
 class RGTLayer(torch.nn.Module):
+    """Relational graph transformer layer.
+
+    For each relation, a TransformerConv aggregates the neighbors under that
+    relation, and a sigmoid gate mixes the result with the node's own features.
+    SemanticAttention then combines the per-relation results into one embedding.
+    """
+
     def __init__(self, num_edge_type, in_channel, out_channel, trans_heads, semantic_head, dropout):
+        """Build one TransformerConv per relation, the gate and the semantic attention.
+
+        Args:
+            num_edge_type: Number of relations.
+            in_channel: Input dimension; must equal out_channel, since the gate
+                mixes the TransformerConv output with the input.
+            out_channel: Output dimension.
+            trans_heads: Attention heads per TransformerConv (averaged, not
+                concatenated).
+            semantic_head: Attention heads in SemanticAttention.
+            dropout: Dropout on the TransformerConv attention weights.
+        """
         super(RGTLayer, self).__init__()
         self.gate = torch.nn.Sequential(
             torch.nn.Linear(in_channel + out_channel, in_channel),
             torch.nn.Sigmoid()
         )
 
-        self.activation = torch.nn.ELU()
         self.transformer_list = torch.nn.ModuleList()
         for i in range(int(num_edge_type)):
             self.transformer_list.append(
@@ -108,13 +112,15 @@ class RGTLayer(torch.nn.Module):
         self.semantic_attention = SemanticAttention(in_channel=out_channel, num_head=semantic_head)
 
     def forward(self, features, edge_index, edge_type):
-        r"""
-        feature: input node features
-        edge_index: all edge index, shape (2, num_edges)
-        edge_type: same as RGCNconv in torch_geometric
-        num_rel: number of relations
-        beta: return cross relation attention weight
-        agg: aggregation type across relation embedding
+        """Compute one round of relation-aware message passing.
+
+        Args:
+            features: Node features, shape [N, in_channel].
+            edge_index: Edges as (source, target) node indices, shape [2, E].
+            edge_type: Relation id of each edge, shape [E], as in RGCNConv.
+
+        Returns:
+            Node embeddings, shape [N, out_channel].
         """
 
         edge_index_list = []
@@ -122,7 +128,7 @@ class RGTLayer(torch.nn.Module):
             tmp = masked_edge_index(edge_index, edge_type == i)
             edge_index_list.append(tmp)
 
-        u = self.transformer_list[0](features, edge_index_list[0].squeeze(0)).flatten(1)  # .unsqueeze(1)
+        u = self.transformer_list[0](features, edge_index_list[0].squeeze(0)).flatten(1)
         a = self.gate(torch.cat((u, features), dim=1))
 
         semantic_embeddings = (torch.mul(torch.tanh(u), a) + torch.mul(features, (1 - a))).unsqueeze(1)

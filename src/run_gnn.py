@@ -1,4 +1,13 @@
-"""Train and evaluate a relational GNN under each neighborhood budget."""
+"""Train and evaluate a relational GNN under each neighborhood budget.
+
+For every budget (k hops, f neighbors per hop) and seed, a model is trained on
+mini-batches sampled by NeighborLoader, early-stopped on validation F1, and then
+tested one target account at a time so that the number of accounts fetched per
+target can be recorded. Results are written to a shared table by evaluate.py.
+
+Example:
+    python src/run_gnn.py --model relgnn --scaling standard --budget 1 10
+"""
 import argparse
 import copy
 import time
@@ -14,39 +23,93 @@ from data import NUM_RELATIONS, SCALINGS, load_mgtab, scale_features
 from evaluate import METRICS, RESULTS_CSV, evaluate, save_result, summarize
 from models import RGT, BotRGCN, RelGNN
 from splits import SEEDS, get_split
+from train import fit
 
 BATCH_SIZE = 256
 LR = 1e-3
 WEIGHT_DECAY = 5e-4
-MAX_EPOCHS = 100
-PATIENCE = 10  # epochs without val-F1 improvement before stopping
 SCALING_SUFFIXES = {"none": "", "standard": " (scaled)",
                     "text-minmax": " (text minmax)"}
 RGT_ARGS = SimpleNamespace(
     features_num=788, relation_select=list(range(NUM_RELATIONS)),
     hidden_dimension=128, out_channel=64, trans_head=4, semantic_head=4,
     dropout=0.5, out_dim=2)
-MODELS = {
-    "relgnn": ("RelGNN", RelGNN),
-    "botrgcn": ("BotRGCN", BotRGCN),
-    "rgt": ("RGT", lambda: RGT(RGT_ARGS)),
+MODEL_NAMES = {"relgnn": "RelGNN", "botrgcn": "BotRGCN", "rgt": "RGT"}
+
+# Hyperparameters selected on validation by sweep.py and sweep.ipynb.
+TUNED = {
+    "relgnn": {"lr": 3e-3, "hidden": 128, "dropout": 0.5},
+    "mlp": {"lr": 3e-3, "hidden": 128, "dropout": 0.5},
+    "botrgcn": {"lr": 1e-3, "hidden": 128, "dropout": 0.5},
+    "rgt": {"lr": 1e-3, "hidden": 128, "dropout": 0.3},
 }
 
 
 def add_hparam_args(parser):
-    parser.add_argument("--lr", type=float, default=LR)
+    """Add the shared hyperparameter flags to an argument parser.
+
+    The flags --lr, --hidden and --dropout default to None so that `hparams` can
+    fill in the tuned value for the chosen model.
+
+    Args:
+        parser: The argparse.ArgumentParser to extend.
+    """
+    parser.add_argument("--lr", type=float, help="default: tuned value for the model")
     parser.add_argument("--weight-decay", type=float, default=WEIGHT_DECAY)
-    parser.add_argument("--hidden", type=int, default=128)
-    parser.add_argument("--dropout", type=float, default=0.3)
-    parser.add_argument("--layers", type=int, default=2)
+    parser.add_argument("--hidden", type=int, help="default: tuned value for the model")
+    parser.add_argument("--dropout", type=float, help="default: tuned value for the model")
+    parser.add_argument("--layers", type=int, default=2,
+                        help="number of RGCNConv (or Linear) layers; RelGNN and MLP only")
 
 
-def hparams(args):
-    return {"lr": args.lr, "weight_decay": args.weight_decay, "hidden": args.hidden,
-            "dropout": args.dropout, "num_layers": args.layers}
+def hparams(args, model_key):
+    """Collect the hyperparameters for one model from parsed arguments.
+
+    Args:
+        args: Parsed arguments from a parser extended by `add_hparam_args`.
+        model_key: Key into TUNED ("relgnn", "mlp", "botrgcn" or "rgt").
+
+    Returns:
+        Dict with lr, weight_decay, hidden, dropout and num_layers. Flags that
+        were not given take the tuned value for `model_key`.
+    """
+    given = {"lr": args.lr, "hidden": args.hidden, "dropout": args.dropout}
+    chosen = {k: TUNED[model_key][k] if v is None else v for k, v in given.items()}
+    return {**chosen, "weight_decay": args.weight_decay, "num_layers": args.layers}
+
+
+def build_model(model_key, hidden, dropout, num_layers):
+    """Create an untrained graph model.
+
+    Args:
+        model_key: "relgnn", "botrgcn" or "rgt".
+        hidden: Hidden dimension.
+        dropout: Dropout probability.
+        num_layers: Number of RGCNConv layers; used by RelGNN only, since
+            BotRGCN and RGT always apply their relational layer twice.
+
+    Returns:
+        The model as an nn.Module.
+    """
+    if model_key == "relgnn":
+        return RelGNN(hidden=hidden, dropout=dropout, num_layers=num_layers)
+    if model_key == "botrgcn":
+        return BotRGCN(hidden_dimension=hidden, dropout=dropout)
+    return RGT(SimpleNamespace(**{**vars(RGT_ARGS), "hidden_dimension": hidden,
+                                  "dropout": dropout}))
 
 
 def train_epoch(model, loader, optimizer):
+    """Run one pass over the training batches.
+
+    Only the first `batch.batch_size` rows of each sampled subgraph are target
+    accounts; the remaining rows are their sampled neighbors and get no loss.
+
+    Args:
+        model: Graph model called as model(x, edge_index, edge_type).
+        loader: NeighborLoader over the training accounts.
+        optimizer: Optimizer to step after every batch.
+    """
     model.train()
     for batch in loader:
         optimizer.zero_grad()
@@ -58,7 +121,19 @@ def train_epoch(model, loader, optimizer):
 
 @torch.no_grad()
 def predict(model, loader, record_cost=False):
-    """Predict the seed nodes of every batch; optionally record fetch cost."""
+    """Predict the target accounts of every batch.
+
+    Args:
+        model: Graph model called as model(x, edge_index, edge_type).
+        loader: NeighborLoader over the accounts to predict.
+        record_cost: If True, also record the accounts fetched per target. This
+            requires a loader with batch_size=1.
+
+    Returns:
+        A tuple (y_true, y_pred, costs): numpy arrays of labels and predicted
+        labels, and a list with one fetch cost per target (empty unless
+        `record_cost` is True).
+    """
     model.eval()
     preds, labels, costs = [], [], []
     for batch in loader:
@@ -73,10 +148,28 @@ def predict(model, loader, record_cost=False):
 def run_one(data, k, f, seed, scaling="none", lr=LR, weight_decay=WEIGHT_DECAY,
             hidden=128, dropout=0.3, num_layers=2, test=True, preds=None,
             model_key="relgnn"):
-    """Train on one split with early stopping on val F1, then test node by node.
+    """Train one model on one split under one budget, then evaluate it.
 
-    Returns test metrics plus val_* metrics; with test=False only the val_* ones.
-    If preds is a list, the per-node test predictions are appended to it.
+    Args:
+        data: Full MGTAB graph from `load_mgtab`.
+        k: Number of hops the model may fetch.
+        f: Neighbors sampled per hop, or budget.ALL for every neighbor.
+        seed: Seed for the split, the weight initialization and the sampling.
+        scaling: Feature scaling, one of data.SCALINGS, fitted on train rows.
+        lr: Adam learning rate.
+        weight_decay: Adam weight decay.
+        hidden: Hidden dimension.
+        dropout: Dropout probability.
+        num_layers: Number of RGCNConv layers (RelGNN only).
+        test: If False, skip the test set and return validation metrics only.
+        preds: Optional list; the per-account test predictions of this run are
+            appended to it as a DataFrame.
+        model_key: "relgnn", "botrgcn" or "rgt".
+
+    Returns:
+        Dict of test metrics (see evaluate.METRICS), "avg_cost" (mean accounts
+        fetched per test target) and the same metrics on validation prefixed
+        with "val_". With test=False, only the "val_" metrics.
     """
     torch.manual_seed(seed)
     train_idx, val_idx, test_idx = get_split(data.num_nodes, seed)
@@ -86,27 +179,16 @@ def run_one(data, k, f, seed, scaling="none", lr=LR, weight_decay=WEIGHT_DECAY,
     train_loader = make_loader(data, train_idx, k, f, BATCH_SIZE, shuffle=True)
     val_loader = make_loader(data, val_idx, k, f, BATCH_SIZE)
 
-    if model_key == "relgnn":
-        model = RelGNN(hidden=hidden, dropout=dropout, num_layers=num_layers)
-    else:
-        model = MODELS[model_key][1]()
-    optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
-
-    best_f1, best_state, bad_epochs = -1.0, None, 0
-    for epoch in range(1, MAX_EPOCHS + 1):
-        train_epoch(model, train_loader, optimizer)
-        val_f1 = evaluate(*predict(model, val_loader)[:2])["f1"]
-        if val_f1 > best_f1:
-            best_f1, bad_epochs = val_f1, 0
-            best_state = {n: p.clone() for n, p in model.state_dict().items()}
-        else:
-            bad_epochs += 1
-            if bad_epochs >= PATIENCE:
-                break
-    model.load_state_dict(best_state)
+    model = build_model(model_key, hidden, dropout, num_layers)
+    epoch, best_f1 = fit(
+        model,
+        lambda optimizer: train_epoch(model, train_loader, optimizer),
+        lambda: evaluate(*predict(model, val_loader)[:2])["f1"],
+        lr, weight_decay)
     if not test:
         return {f"val_{m}": v for m, v in evaluate(*predict(model, val_loader)[:2]).items()}
 
+    # One target per batch, so each sampled subgraph is exactly what that target fetches.
     test_loader = make_loader(data, test_idx, k, f, batch_size=1)
     y_true, y_pred, costs = predict(model, test_loader, record_cost=True)
     metrics = evaluate(y_true, y_pred)
@@ -123,6 +205,7 @@ def run_one(data, k, f, seed, scaling="none", lr=LR, weight_decay=WEIGHT_DECAY,
 
 
 def main():
+    """Parse arguments, run every budget and seed, and save one row per budget."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--seeds", type=int, nargs="+", default=SEEDS)
     parser.add_argument("--budget", type=int, nargs=2, metavar=("K", "F"))
@@ -130,10 +213,10 @@ def main():
     parser.add_argument("--out", default=RESULTS_CSV)
     parser.add_argument("--save-preds", help="csv for per-node test predictions")
     add_hparam_args(parser)
-    parser.add_argument("--model", choices=list(MODELS), default="relgnn")
+    parser.add_argument("--model", choices=list(MODEL_NAMES), default="relgnn")
     args = parser.parse_args()
     budgets = [tuple(args.budget)] if args.budget else BUDGETS
-    model_name = MODELS[args.model][0] + SCALING_SUFFIXES[args.scaling]
+    model_name = MODEL_NAMES[args.model] + SCALING_SUFFIXES[args.scaling]
 
     data = load_mgtab()
     preds = []
@@ -143,7 +226,7 @@ def main():
         start = time.time()
         n = len(preds)
         per_seed = [run_one(data, k, f, seed, args.scaling, preds=preds,
-                            model_key=args.model, **hparams(args))
+                            model_key=args.model, **hparams(args, args.model))
                     for seed in args.seeds]
         for df in preds[n:]:
             df.insert(0, "budget", name)

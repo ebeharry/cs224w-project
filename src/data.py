@@ -22,6 +22,14 @@ def scale_features(x, train_idx, scaling):
 
     standard: StandardScaler on every column.
     text-minmax: MinMaxScaler on the text columns; profile columns unchanged.
+
+    Args:
+        x: Feature matrix of all accounts, shape [N, 788].
+        train_idx: Indices of the training accounts.
+        scaling: One of SCALINGS.
+
+    Returns:
+        The scaled features as a new tensor (x itself if scaling is "none").
     """
     if scaling == "none":
         return x
@@ -36,7 +44,16 @@ def scale_features(x, train_idx, scaling):
 
 
 def inspect_feature_layout(x):
-    """Find which columns are profile features vs. text embedding from value ranges."""
+    """Find which columns are profile features vs. text embedding from value ranges.
+
+    Prints the layout and asserts that it matches PROFILE_COLS and TEXT_COLS.
+
+    Args:
+        x: Raw (unscaled) feature matrix, shape [N, 788].
+
+    Returns:
+        Bool tensor of shape [N], True for accounts whose text embedding is all zeros.
+    """
     col_min, col_max = x.min(dim=0).values, x.max(dim=0).values
     in_unit = ((col_min >= 0) & (col_max <= 1)).nonzero().flatten().tolist()
     other = ((col_min < 0) | (col_max > 1)).nonzero().flatten().tolist()
@@ -56,7 +73,17 @@ def inspect_feature_layout(x):
 
 
 def load_mgtab(data_dir=DATA_DIR, add_reverse=True):
-    """Return a PyG Data object with x, edge_index, edge_type and y (bot labels)."""
+    """Return a PyG Data object with x, edge_index, edge_type and y (bot labels).
+
+    Args:
+        data_dir: Directory with the raw MGTAB files.
+        add_reverse: If True, add the reverse of every non-self-loop edge with the
+            same relation, so messages flow both ways along each relation.
+
+    Returns:
+        Data with x [N, 788], edge_index [2, E], edge_type [E] and y [N]
+        (0 = human, 1 = bot).
+    """
     raw = MGTAB(data_dir)[0]  # y1 = stance labels, y2 = bot labels
     x, edge_index, edge_type, y = raw.x, raw.edge_index, raw.edge_type, raw.y2
 
@@ -70,6 +97,11 @@ def load_mgtab(data_dir=DATA_DIR, add_reverse=True):
 
 
 def print_stats(data):
+    """Print node, label and per-relation edge counts.
+
+    Args:
+        data: Graph from `load_mgtab`.
+    """
     num_bots = int((data.y == 1).sum())
     num_humans = int((data.y == 0).sum())
     print(f"Nodes: {data.num_nodes}   features: {data.num_features}")

@@ -30,7 +30,17 @@ def tiny_graph():
 
 
 def reference_rgcn(conv, x, edge_index, edge_type):
-    """x_i' = x_i W_root + bias + sum_r mean_{j in N_r(i)} x_j W_r, by hand."""
+    """x_i' = x_i W_root + bias + sum_r mean_{j in N_r(i)} x_j W_r, by hand.
+
+    Args:
+        conv: RGCNConv whose weights to use.
+        x: Node features, shape [N, in_channels].
+        edge_index: Edges, shape [2, E].
+        edge_type: Relation id of each edge, shape [E].
+
+    Returns:
+        Expected output, shape [N, out_channels].
+    """
     out = x @ conv.root + conv.bias
     for i in range(x.size(0)):
         for r in range(NUM_RELATIONS):
@@ -42,6 +52,11 @@ def reference_rgcn(conv, x, edge_index, edge_type):
 
 @pytest.fixture
 def setup():
+    """Tiny graph, a fresh RGCNConv and the hand-computed expected output.
+
+    Returns:
+        A tuple (conv, x, edge_index, edge_type, expected).
+    """
     x, edge_index, edge_type = tiny_graph()
     conv = RGCNConv(4, 6, NUM_RELATIONS, aggr="mean")
     with torch.no_grad():
@@ -50,7 +65,19 @@ def setup():
 
 
 def run_conv(conv, x, edge_index, edge_type, use_segment_matmul, is_sorted):
-    """Run conv with the given backend setting, restoring it afterwards."""
+    """Run conv with the given backend setting, restoring it afterwards.
+
+    Args:
+        conv: RGCNConv to run.
+        x: Node features.
+        edge_index: Edges, shape [2, E].
+        edge_type: Relation id of each edge, shape [E].
+        use_segment_matmul: Value for torch_geometric.backend.use_segment_matmul.
+        is_sorted: If True, sort edges by type and tell conv they are sorted.
+
+    Returns:
+        The conv output.
+    """
     saved = torch_geometric.backend.use_segment_matmul
     torch_geometric.backend.use_segment_matmul = use_segment_matmul
     conv.is_sorted = is_sorted
@@ -65,6 +92,7 @@ def run_conv(conv, x, edge_index, edge_type, use_segment_matmul, is_sorted):
 
 
 def test_models_py_disables_segment_matmul():
+    """Importing models.py switches PyG to the per-relation mean path."""
     assert torch_geometric.backend.use_segment_matmul is False
 
 

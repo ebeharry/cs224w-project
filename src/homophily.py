@@ -11,6 +11,7 @@ from data import RELATIONS, load_mgtab
 
 
 def main():
+    """Compute bot homophily per relation, print it and save results/homophily.csv."""
     data = load_mgtab()  # with reverse edges, so neighbors count both ways
     y = data.y
     src, dst = data.edge_index

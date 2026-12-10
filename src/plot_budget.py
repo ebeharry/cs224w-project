@@ -12,6 +12,7 @@ MUTED = "#8a8985"
 
 
 def main():
+    """Plot RelGNN against the MLP and random forest and save results/budget_vs_cost.*."""
     df = pd.read_csv("results/results.csv")
     rf = df[df.model == "RandomForest"].iloc[0]
     mlp = df[df.model == "MLP"].iloc[0]
