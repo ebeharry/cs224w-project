@@ -1,7 +1,8 @@
-"""Train and evaluate RelGNN under each neighborhood budget."""
+"""Train and evaluate a relational GNN under each neighborhood budget."""
 import argparse
 import copy
 import time
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -9,9 +10,9 @@ import torch
 import torch.nn.functional as F
 
 from budget import BUDGETS, budget_name, fetch_cost, make_loader
-from data import SCALINGS, load_mgtab, scale_features
+from data import NUM_RELATIONS, SCALINGS, load_mgtab, scale_features
 from evaluate import METRICS, RESULTS_CSV, evaluate, save_result, summarize
-from models import RelGNN
+from models import RGT, BotRGCN, RelGNN
 from splits import SEEDS, get_split
 
 BATCH_SIZE = 256
@@ -19,8 +20,17 @@ LR = 1e-3
 WEIGHT_DECAY = 5e-4
 MAX_EPOCHS = 100
 PATIENCE = 10  # epochs without val-F1 improvement before stopping
-MODEL_NAMES = {"none": "RelGNN", "standard": "RelGNN (scaled)",
-               "text-minmax": "RelGNN (text minmax)"}
+SCALING_SUFFIXES = {"none": "", "standard": " (scaled)",
+                    "text-minmax": " (text minmax)"}
+RGT_ARGS = SimpleNamespace(
+    features_num=788, relation_select=list(range(NUM_RELATIONS)),
+    hidden_dimension=128, out_channel=64, trans_head=4, semantic_head=4,
+    dropout=0.5, out_dim=2)
+MODELS = {
+    "relgnn": ("RelGNN", RelGNN),
+    "botrgcn": ("BotRGCN", BotRGCN),
+    "rgt": ("RGT", lambda: RGT(RGT_ARGS)),
+}
 
 
 def add_hparam_args(parser):
@@ -61,7 +71,8 @@ def predict(model, loader, record_cost=False):
 
 
 def run_one(data, k, f, seed, scaling="none", lr=LR, weight_decay=WEIGHT_DECAY,
-            hidden=128, dropout=0.3, num_layers=2, test=True, preds=None):
+            hidden=128, dropout=0.3, num_layers=2, test=True, preds=None,
+            model_key="relgnn"):
     """Train on one split with early stopping on val F1, then test node by node.
 
     Returns test metrics plus val_* metrics; with test=False only the val_* ones.
@@ -75,7 +86,10 @@ def run_one(data, k, f, seed, scaling="none", lr=LR, weight_decay=WEIGHT_DECAY,
     train_loader = make_loader(data, train_idx, k, f, BATCH_SIZE, shuffle=True)
     val_loader = make_loader(data, val_idx, k, f, BATCH_SIZE)
 
-    model = RelGNN(hidden=hidden, dropout=dropout, num_layers=num_layers)
+    if model_key == "relgnn":
+        model = RelGNN(hidden=hidden, dropout=dropout, num_layers=num_layers)
+    else:
+        model = MODELS[model_key][1]()
     optimizer = torch.optim.Adam(model.parameters(), lr=lr, weight_decay=weight_decay)
 
     best_f1, best_state, bad_epochs = -1.0, None, 0
@@ -116,9 +130,10 @@ def main():
     parser.add_argument("--out", default=RESULTS_CSV)
     parser.add_argument("--save-preds", help="csv for per-node test predictions")
     add_hparam_args(parser)
+    parser.add_argument("--model", choices=list(MODELS), default="relgnn")
     args = parser.parse_args()
     budgets = [tuple(args.budget)] if args.budget else BUDGETS
-    model_name = MODEL_NAMES[args.scaling]
+    model_name = MODELS[args.model][0] + SCALING_SUFFIXES[args.scaling]
 
     data = load_mgtab()
     preds = []
@@ -127,7 +142,8 @@ def main():
         print(f"\n=== {model_name}, budget {name} ===", flush=True)
         start = time.time()
         n = len(preds)
-        per_seed = [run_one(data, k, f, seed, args.scaling, preds=preds, **hparams(args))
+        per_seed = [run_one(data, k, f, seed, args.scaling, preds=preds,
+                            model_key=args.model, **hparams(args))
                     for seed in args.seeds]
         for df in preds[n:]:
             df.insert(0, "budget", name)
