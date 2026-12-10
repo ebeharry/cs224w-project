@@ -34,8 +34,8 @@ ROWS = [
     ("Feature source", "Tweet text only (profile zeroed)", "user_vs_tweet", ["tweet_only"]),
     ("Profile columns", "Drop 7 of 20 profile cols\n(avg. of 3 random draws)",
      "random_features", DRAWS),
-    ("Relations", "Drop undirected relations", "undirected", ["drop_undirected"]),
-    ("Relations", "Drop directed relations", "undirected", ["only_undirected"]),
+    ("Relations", "Drop originally undirected relations", "undirected", ["drop_undirected"]),
+    ("Relations", "Drop originally directed relations", "undirected", ["only_undirected"]),
     ("Relations", "Drop 3 of 7 relations\n(avg. of 3 random draws)", "random_relations", DRAWS),
     ("Both", "Drop 5 cols + 2 relations\n(avg. of 3 random draws)", "random_both", DRAWS),
 ]
