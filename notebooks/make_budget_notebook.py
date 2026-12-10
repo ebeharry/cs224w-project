@@ -259,7 +259,8 @@ if FULL_RUN:
 for model, cols in [("relgnn", ["lr", "hidden", "dropout"]), ("mlp", ["lr", "hidden", "dropout"]),
                     ("rf", ["n_estimators", "max_depth", "min_samples_leaf"])]:
     df = pd.read_csv(f"results/sweep_{model}.csv")
-    top = (df.groupby(cols, dropna=False)["val_balanced_accuracy"].mean() * 100).nlargest(3)
+    df[cols] = df[cols].astype(object).fillna("None")   # max_depth=None is read back as empty
+    top = (df.groupby(cols, sort=False)["val_balanced_accuracy"].mean() * 100).sort_values(ascending=False).head(3)
     print(f"{model}: top settings by validation balanced accuracy\\n{top.round(2).to_string()}\\n")
 """)
 
