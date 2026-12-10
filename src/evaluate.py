@@ -32,8 +32,12 @@ def summarize(per_seed):
             for m in per_seed[0]}
 
 
-def save_result(model, budget, summary, num_seeds, path=RESULTS_CSV):
-    """Insert or replace one row of the results csv and regenerate its .md table."""
+def save_result(model, budget, summary, num_seeds, path=None):
+    """Insert or replace one row of the results csv and regenerate its .md table.
+
+    path defaults to RESULTS_CSV, read at call time so notebooks can redirect it.
+    """
+    path = path or RESULTS_CSV
     row = {"model": model, "budget": budget, "seeds": num_seeds}
     for m in METRICS + ["avg_cost"]:
         row[f"{m}_mean"], row[f"{m}_std"] = summary[m]
@@ -46,7 +50,8 @@ def save_result(model, budget, summary, num_seeds, path=RESULTS_CSV):
     write_markdown(df, path[:-4] + ".md")
 
 
-def write_markdown(df, path=RESULTS_MD):
+def write_markdown(df, path=None):
+    path = path or RESULTS_MD
     pm = lambda r, m: f"{100 * r[f'{m}_mean']:.2f} ± {100 * r[f'{m}_std']:.2f}"
     lines = ["| Model | Budget | Seeds | Accuracy | Balanced acc. | Bot F1 | Macro F1 | Avg. cost |",
              "|---|---|---|---|---|---|---|---|"]
